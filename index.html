@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>حورس - Hurghada Go</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #0f172a; color: white; text-align: center; padding: 20px; margin: 0; }
+        h1 { color: #38bdf8; }
+        #status { margin: 20px 0; font-size: 18px; color: #94a3b8; }
+        #transcript { background: #1e293b; padding: 15px; border-radius: 10px; min-height: 150px; text-align: right; margin-bottom: 20px; white-space: pre-wrap; font-size: 16px; line-height: 1.6; }
+        button { background-color: #38bdf8; color: #0f172a; border: none; padding: 15px 30px; font-size: 18px; font-weight: bold; border-radius: 50px; cursor: pointer; box-shadow: 0 4px 6px rgba(0,0,0,0.3); }
+        button:disabled { background-color: #475569; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+    <h1>حورس 🦅</h1>
+    <p>مساعدك السياحي في الغردقة</p>
+    
+    <div id="status">اضغط على الزر واسمح للميكروفون</div>
+    
+    <button id="startBtn" onclick="startConversation()">🎤 ابدأ المحادثة</button>
+    <button id="stopBtn" onclick="stopConversation()" style="display:none; background-color: #ef4444; color: white;">⏹ إيقاف</button>
+    
+    <div id="transcript"></div>
+
+    <script>
+        let ws;
+        let audioCtx;
+        let stream;
+        let processor;
+        const WS_URL = "wss://horus-voice-production.up.railway.app";
+        
+        async function startConversation() {
+            document.getElementById('startBtn').disabled = true;
+            document.getElementById('status').innerText = "جاري الاتصال...";
+            document.getElementById('transcript').innerText = "";
+
+            try {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+                if (audioCtx.state === 'suspended') await audioCtx.resume();
+
+                ws = new WebSocket(WS_URL);
+                ws.onopen = async () => {
+                    document.getElementById('status').innerText = "متصل. تحدث الآن...";
+                    document.getElementById('startBtn').style.display = 'none';
+                    document.getElementById('stopBtn').style.display = 'inline-block';
+                    startAudio();
+                };
+
+                ws.onmessage = async (event) => {
+                    let data;
+                    try {
+                        data = typeof event.data === 'string' ? JSON.parse(event.data) : JSON.parse(await event.data.text());
+                    } catch (e) { return; }
+
+                    if (data.serverContent && data.serverContent.modelTurn && data.serverContent.modelTurn.parts) {
+                        for (let part of data.serverContent.modelTurn.parts) {
+                            if (part.text) {
+                                document.getElementById('transcript').innerText += part.text + "\n";
+                            }
+                            if (part.inlineData && part.inlineData.data) {
+                                playAudio(part.inlineData.data);
+                            }
+                        }
+                    }
+                };
+
+                ws.onclose = () => stopConversation();
+                ws.onerror = (e) => {
+                    document.getElementById('status').innerText = "حدث خطأ في الاتصال.";
+                    stopConversation();
+                };
+            } catch (err) {
+                document.getElementById('status').innerText = "لم يتم السماح بالوصول للميكروفون.";
+                document.getElementById('startBtn').disabled = false;
+            }
+        }
+
+        async function startAudio() {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const source = audioCtx.createMediaStreamSource(stream);
+            processor = audioCtx.createScriptProcessor(4096, 1, 1);
+            
+            processor.onaudioprocess = (e) => {
+                if (ws.readyState !== WebSocket.OPEN) return;
+                const inputData = e.inputBuffer.getChannelData(0);
+                const pcm16 = new Int16Array(inputData.length);
+                for (let i = 0; i < inputData.length; i++) {
+                    pcm16[i] = Math.max(-1, Math.min(1, inputData[i])) * 0x7FFF;
+                }
+                const base64 = btoa(String.fromCharCode.apply(null, new Uint8Array(pcm16.buffer)));
+                
+                ws.send(JSON.stringify({
+                    realtimeInput: {
+                        mediaChunks: [{
+                            mimeType: "audio/pcm;rate=16000",
+                            data: base64
+                        }]
+                    }
+                }));
+            };
+            
+            source.connect(processor);
+            processor.connect(audioCtx.destination);
+        }
+
+        function playAudio(base64Data) {
+            const binary = atob(base64Data);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            const pcm16 = new Int16Array(bytes.buffer);
+            const float32 = new Float32Array(pcm16.length);
+            for (let i = 0; i < pcm16.length; i++) float32[i] = pcm16[i] / 0x8000;
+            
+            const buffer = audioCtx.createBuffer(1, float32.length, 24000);
+            buffer.getChannelData(0).set(float32);
+            const source = audioCtx.createBufferSource();
+            source.buffer = buffer;
+            source.connect(audioCtx.destination);
+            source.start();
+        }
+
+        function stopConversation() {
+            if (stream) stream.getTracks().forEach(t => t.stop());
+            if (processor) processor.disconnect();
+            if (audioCtx && audioCtx.state !== 'closed') audioCtx.close();
+            if (ws && ws.readyState === WebSocket.OPEN) ws.close();
+            
+            document.getElementById('startBtn').disabled = false;
+            document.getElementById('startBtn').style.display = 'inline-block';
+            document.getElementById('stopBtn').style.display = 'none';
+            document.getElementById('status').innerText = "تم إيقاف المحادثة.";
+        }
+    </script>
+</body>
+</html>
